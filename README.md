@@ -1,6 +1,6 @@
 # DrumStation VST3
 
-A VST3 plugin build of [Aileen Morgan's DrumStation emulator](https://github.com/amorgan101010/drumstation-emulator), made for and used live by [Invexis](https://www.instagram.com/invexis_live/).
+A VST3 plugin build of [Aileen Morgan's DrumStation emulator](https://github.com/amorgan101010/drumstation-emulator), made for and used live by Invexis ([Instagram](https://www.instagram.com/invexis_live/), [SoundCloud](https://soundcloud.com/invexis_official)).
 
 The Novation DrumStation (1998) is a TR-808 and TR-909 sound module. This plugin runs its original v1.2 firmware on emulated chips inside your DAW. There are no samples and no modelling of its sounds: the drum sounds are calculated by the DrumStation's own code, as in the hardware.
 
