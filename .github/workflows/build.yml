@@ -12,7 +12,7 @@ jobs:
         include:
           - os: ubuntu-22.04
             name: linux-x86_64
-          - os: macos-15
+          - os: macos-15-intel
             name: macos-universal
           - os: windows-2022
             name: windows-x86_64
