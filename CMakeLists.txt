@@ -58,11 +58,17 @@ if(DRUMSTATION_PLUGIN)
     endif()
     add_subdirectory("${JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE" EXCLUDE_FROM_ALL)
     juce_add_plugin(DrumStationPlugin PRODUCT_NAME "DrumStation" COMPANY_NAME "DrumStation"
-        VERSION 0.2.0 BUNDLE_ID "org.drumstation.emulator"
+        VERSION 1.0.0 BUNDLE_ID "org.drumstation.emulator"
         PLUGIN_MANUFACTURER_CODE DrSt PLUGIN_CODE DrS1
         FORMATS VST3 Standalone IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
         VST3_CATEGORIES Instrument Synth COPY_PLUGIN_AFTER_BUILD FALSE)
     target_sources(DrumStationPlugin PRIVATE plugin/PluginProcessor.cpp)
+    # Panel artwork for the plugin editor (made by tools/slice_assets.py from tools/assets).
+    file(GLOB DRUMSTATION_PLUGIN_ASSETS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/plugin/assets/*.png)
+    juce_add_binary_data(DrumStationAssets SOURCES ${DRUMSTATION_PLUGIN_ASSETS})
+    target_link_libraries(DrumStationPlugin PRIVATE DrumStationAssets)
+    # The plugin ignores host controllers, so skip JUCE's 2048 hidden MIDI-CC parameters.
+    target_compile_definitions(DrumStationPlugin PRIVATE JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0)
     target_include_directories(DrumStationPlugin PRIVATE src)
     target_compile_definitions(DrumStationPlugin PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0)

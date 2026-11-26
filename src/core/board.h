@@ -53,6 +53,16 @@ struct Board {
     std::array<uint64_t, 65536> reads{}, writes{}, coverage{};
     uint8_t latch=0, high=0;
     uint64_t transfers=0, idma_writes=0, dsp_steps=0;
+    // dsp_steps % 16000 kept as a counter, so the step loop needs no 64-bit division.
+    uint32_t irq6_phase=0;
+    // The DSP's data memory. adsp2181_dm() is a call into another file; the pointer never changes.
+    uint16_t *dm_cache=nullptr;
+    // Batched mode (enable_batching): same results as step() by step(), fewer calls.
+    bool batched=false, in_batch=false, old_timer_enabled=false;
+    unsigned timer_toggles=0;
+    uint64_t toggle_cycle=0, old_timer_phase=0;
+    // Batches where the replay could not match single steps exactly; 0 on the tested firmware.
+    uint64_t batch_anomalies=0;
     // Diagnostic traces, owned by the host (attach_traces); null when not wanted.
     std::ostream *events=nullptr;
     bool timer_enabled=false, experimental=false;
@@ -76,6 +86,8 @@ struct Board {
     bool sport_log=true, have_left=false;
     int16_t left_sample=0;
     int16_t live_left=0, live_right=0;
+    // The six individual outputs (pan settings OUT1..OUT6), published with the stereo pair.
+    std::array<int16_t,6> live_outs{}, pending_outs{};
     // Physical pot positions are kept separate. E0..F5 are live controller
     // work RAM, so they must never be overlaid with these ADC values.
     // The peripheral conversion/scan itself is not mapped yet.
@@ -89,6 +101,8 @@ struct Board {
     // Port 08 bits 7..5 for switch-scan columns FE/FD/FB/F7 (U15 4e8f).
     std::array<uint8_t,4> panel_switches{};
     bool record=false;
+    // Per-step counters (reads, writes, coverage). Off saves work in a plugin.
+    bool diagnostics=true;
 
     // The ROM images as bytes: U15, the controller program (32 KiB), and U28,
     // the DSP code and samples (512 KiB). The board opens no files.
@@ -97,6 +111,7 @@ struct Board {
         if (program.size()!=32768 || bytes.size()!=524288) throw std::runtime_error("Wrong ROM size");
         if (!dsp) throw std::runtime_error("Cannot initialize board");
         adsp2181_set_user(dsp.get(),this);
+        dm_cache=adsp2181_dm(dsp.get());
         adsp2181_set_callbacks(dsp.get(),nullptr,
             [](adsp2181_t *cpu,int port,int32_t value) {
                 Board *active=static_cast<Board*>(adsp2181_user(cpu));
@@ -107,6 +122,15 @@ struct Board {
                 // TX1 phase 2 is left and phase 4 is right: firmware Pan L4
                 // silences phase 4, and the panned factory demo's stereo
                 // balance matches the hardware recording only this way round.
+                // The other six words are the individual outputs, from the slots the
+                // timer handler (PM 09A5) sends: OUT1 3FC1 and OUT2 3FC3 on TX1, OUT3..OUT6
+                // 3FC5, 3FC7, 3FC9, 3FCB on TX0.
+                if(port==1 && phase==1) active->pending_outs[0]=int16_t(value);
+                else if(port==1 && phase==3) active->pending_outs[1]=int16_t(value);
+                else if(port==0) {
+                    static constexpr int slot[5]={-1,4,3,5,2};  // phase -> output index
+                    if(phase>=1 && phase<=4) active->pending_outs[size_t(slot[phase])]=int16_t(value);
+                }
                 if(port==1 && phase==2) { active->left_sample=int16_t(value); active->have_left=true; }
                 else if(port==1 && phase==4 && active->have_left) {
                     if(active->pcm) for(uint16_t sample : {uint16_t(active->left_sample),uint16_t(value)}) {
@@ -115,10 +139,17 @@ struct Board {
                     active->have_left=false;
                     active->live_left=active->left_sample;
                     active->live_right=int16_t(value);
+                    active->live_outs=active->pending_outs;
                 }
             },
             [](adsp2181_t *cpu,int enabled) {
                 Board *active=static_cast<Board*>(adsp2181_user(cpu));
+                // In a batch the replay needs the state from before this instruction.
+                if(active->in_batch && active->timer_toggles++==0) {
+                    active->old_timer_enabled=active->timer_enabled;
+                    active->old_timer_phase=active->timer_phase;
+                    active->toggle_cycle=adsp2181_cycles(cpu);
+                }
                 active->timer_enabled=enabled; active->timer_phase=0;
             });
         // Erased EEPROM placeholder, not a recovered factory/user EEPROM image.
@@ -138,7 +169,7 @@ struct Board {
         for (unsigned i=0; i<32; ++i) pm[i]=word24(i*3);
         mcu.m_cache.read_byte=[this](uint16_t a) { return a<program.size() ? program[a] : uint8_t(0xff); };
         mcu.m_data.read_byte=[this](uint16_t a) {
-            ++reads[a];
+            if (diagnostics) ++reads[a];
             if (a==0x12) return mcu.ie0_r();
             if (a==0x15) return mcu.ie1_r();
             if (a==0x16) return mcu.cpum_r();
@@ -168,7 +199,7 @@ struct Board {
             return ram[a];
         };
         mcu.m_data.write_byte=[this](uint16_t a, uint8_t v) {
-            ++writes[a];
+            if (diagnostics) ++writes[a];
             if (record && writes[a]<=16 && (a<0x60 || a>=0x8000))
                 *events << "mcu-write\t" << std::hex << mcu.get_active_cpu().irp << '\t' << a << '\t' << unsigned(v) << '\n';
             ram[a]=v;
@@ -187,6 +218,11 @@ struct Board {
     }
     // The offline runner's traces: event log, SPORT words, and the stereo PCM as
     // each word pair arrives. Without them the board records nothing.
+    void set_diagnostics(bool on) {
+        diagnostics=on;
+        if (on) mcu.trace=[this](uint16_t pc) { ++coverage[pc]; };
+        else mcu.trace=nullptr;  // the controller core skips a null hook
+    }
     void attach_traces(std::ostream *event_log,std::ostream *sport_words,std::ostream *word_pcm) {
         events=event_log; sport=sport_words; pcm=word_pcm; record=event_log!=nullptr;
     }
@@ -263,7 +299,7 @@ struct Board {
         else panel_switches[column]&=~(1u<<bit);
     }
     void bdma() {
-        auto dm=adsp2181_dm(dsp.get());
+        auto dm=dm_cache;
         unsigned count=dm[0x3fe4]&0x3fff;
         if (!count) return;
         unsigned control=dm[0x3fe3], type=control&3, dest=dm[0x3fe1]&0x3fff;
@@ -290,19 +326,26 @@ struct Board {
         dm[0x3fe4]=0;
         ++transfers;
         // Functional, instantaneous DMA. Timing/IRQ completion still unmodeled.
-        if (control&8) { adsp2181_reset(dsp.get()); }
+        if (control&8) { adsp2181_reset(dsp.get()); if(batched) arm_batching(); }
     }
     void step() {
         adsp2181_run(dsp.get(),1);
         ++dsp_steps;
+        after_step(true);
+    }
+    // Everything a step does after its DSP instruction. A batch replays it once per
+    // instruction; only its last one can have started a BDMA (the batch stops there).
+    void after_step(bool last) {
         while(!sequencer_ram_writes.empty() && sequencer_ram_writes.front().at<=dsp_steps) {
             const auto write=sequencer_ram_writes.front();
             sequencer_ram_writes.pop_front();
             ram[write.address]=(ram[write.address]&~write.mask)|(write.value&write.mask);
         }
-        bdma();
+        // Calling bdma() costs more than its own early return; only call it when a word count is
+        // pending. In a batch only the last instruction can have started one (see after_step).
+        if(last && (dm_cache[0x3fe4]&0x3fff)) bdma();
         if(timer_enabled) {
-            auto dm=adsp2181_dm(dsp.get());
+            auto dm=dm_cache;
             if(++timer_phase >= uint64_t((dm[0x3ffb]&255)+1)) {
                 timer_phase=0;
                 if(dm[0x3ffc]==0) {
@@ -316,7 +359,7 @@ struct Board {
         // Diagnostic hypothesis: MCU IRQ6 is the periodic service interrupt.
         // The handler at 59ec increments the counter polled at 2f60.
         // Its actual prescaler/period are not established yet.
-        if(experimental && dsp_steps%16000==0) mcu.m_if |= 1<<6;
+        if(++irq6_phase==16000) { irq6_phase=0; if(experimental) mcu.m_if |= 1<<6; }
         // Live bytes arrive at the DIN rate. The firmware's receive ring
         // (handler 3252) holds 32 bytes; delivering a socket or sequencer
         // burst faster than 31250 baud overflows it and drops whole
@@ -348,7 +391,101 @@ struct Board {
     // One output frame: 756 DSP steps (four phases of the firmware's 189-cycle
     // timer) with the controller interleaved, and the stereo pair the DSP sent
     // last, as the firmware made it (before the emulator's OutputStage).
+    // Batched mode: up to eight DSP instructions per call, as many as fit before the
+    // controller's next turn, the next timer interrupt, or a BDMA start (the core stops
+    // right after a write to the BDMA word count). The interrupt check runs before every
+    // instruction (adsp2181_set_check_each), so a batch of n behaves as n single steps.
+    // The firmware never reads the timer count, so its decrements can follow the batch.
+    void enable_batching() { batched=true; adsp2181_set_check_each(dsp.get(),1); arm_batching(); }
+    // The core stops right after a write to the BDMA word count, and counts writes to the
+    // timer count (only to detect a replay that could differ). A DSP reset disarms both.
+    void arm_batching() {
+        adsp2181_stop_on_dm_write(dsp.get(),0x3fe4,1);
+        adsp2181_latch_dm_write(dsp.get(),0x3ffc,1);
+        tcount_writes=0;
+        // A reset turns the core's per-instruction coverage count back on; batched mode never reads it.
+        adsp2181_coverage_gate(dsp.get(),0);
+    }
+    uint32_t tcount_writes=0;
+    bool skip_wait_loop=true;
+    uint64_t skipped_steps=0;
+    unsigned run_batch(unsigned limit) {
+        unsigned n=limit;
+        if(dm_cache[0x3fe4]&0x3fff) n=1;  // a pending BDMA follows the next instruction
+        if(timer_enabled) {
+            const uint64_t scale=(dm_cache[0x3ffb]&255)+1;
+            const uint64_t first=timer_phase+1>=scale ? 1 : scale-timer_phase;
+            n=unsigned(std::min<uint64_t>(n, first+uint64_t(dm_cache[0x3ffc])*scale));
+        }
+        const uint64_t c0=adsp2181_cycles(dsp.get());
+        in_batch=true; timer_toggles=0;
+        // The firmware's idle loop (PM 0x69..0x6b polls DM 0x3df1, which the timer handler
+        // sets) is fast-forwarded when the core can show it would change nothing else.
+        if(skip_wait_loop && adsp2181_skip_wait_loop(dsp.get(),0x69,0x3df1,int(n))) skipped_steps+=n;
+        else adsp2181_run(dsp.get(),int(n));
+        in_batch=false;
+        unsigned k=unsigned(adsp2181_cycles(dsp.get())-c0);
+        if(k==0) k=n;  // IDMA boot hold: the steps pass with the core held
+        const uint32_t writes=adsp2181_latched_dm_writes(dsp.get());
+        if(writes!=tcount_writes) { if(timer_enabled) ++batch_anomalies; tcount_writes=writes; }
+        if(!timer_toggles && sequencer_ram_writes.empty() && event_pos>=midi_events.size() &&
+           midi_pos>=midi.size() && !record) {
+            replay_quickly(k-1);
+            ++dsp_steps;
+            after_step(true);
+            return k;
+        }
+        const bool new_enabled=timer_enabled;
+        unsigned toggle_at=k;
+        if(timer_toggles) {
+            if(timer_toggles>1) ++batch_anomalies;
+            toggle_at=unsigned(toggle_cycle-c0);
+            timer_enabled=old_timer_enabled; timer_phase=old_timer_phase;
+        }
+        const uint64_t irqs=timer_irqs;
+        for(unsigned j=0; j<k; ++j) {
+            if(j==toggle_at) { timer_enabled=new_enabled; timer_phase=0; }
+            ++dsp_steps;
+            after_step(j+1==k);
+            if(timer_irqs!=irqs && j+1<k) ++batch_anomalies;  // the DSP ran past an interrupt
+        }
+        return k;
+    }
+    // after_step() for m steps at once, when only the timer, IRQ6 and live MIDI are in play.
+    // The batch length guarantees no timer interrupt among them, and the controller does
+    // not run, so at most one MIDI byte arrives (it sets the flag that holds the next).
+    void replay_quickly(unsigned m) {
+        if(!m) return;
+        if(timer_enabled) {
+            const uint64_t scale=(dm_cache[0x3ffb]&255)+1;
+            const uint64_t first=timer_phase+1>=scale ? 1 : scale-timer_phase;
+            uint64_t ticks=0;
+            if(m>=first) { ticks=1+(m-first)/scale; timer_phase=(m-first)%scale; }
+            else timer_phase+=m;
+            dm_cache[0x3ffc]=uint16_t(dm_cache[0x3ffc]-ticks);
+        }
+        irq6_phase+=m;
+        if(irq6_phase>=16000) { irq6_phase-=16000; if(experimental) mcu.m_if |= 1<<6; }
+        if(!live_midi.empty() && !(mcu.m_if&(1<<9)) && (mcu.m_cpu[0].ie&(1<<9))) {
+            const uint64_t at=std::max(dsp_steps+1,next_live_midi);
+            if(at<=dsp_steps+m) {
+                ram[0x1b]=live_midi.front();
+                live_midi.pop_front();
+                next_live_midi=at+live_midi_byte_steps;
+                mcu.m_if |= 1<<9;
+                ++live_midi_delivered;
+            }
+        }
+        dsp_steps+=m;
+    }
     std::array<int16_t,2> firmware_frame() {
+        if(batched) {
+            for(unsigned i=0; i<756; i+=8) {
+                mcu.run(1);
+                for(unsigned left=std::min(8u,756u-i); left;) left-=run_batch(left);
+            }
+            return {live_left, live_right};
+        }
         for(unsigned i=0; i<756; ++i) {
             if(i%8==0) mcu.run(1);
             step();

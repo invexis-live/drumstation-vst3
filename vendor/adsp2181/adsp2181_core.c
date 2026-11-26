@@ -324,6 +324,9 @@ struct adsp2181
     UINT64 cycles;
     UINT64 coverage[0x4000];
     UINT8 coverage_on;
+    /* Check interrupts before every instruction instead of once per run: a run of n
+     * then behaves exactly as n runs of one. Off by default. */
+    UINT8 check_each;
     INT64 trace_budget;
 
 };
@@ -581,6 +584,15 @@ static void check_irqs(adsp2100_state *adsp)
     UINT8 check;
     if (!adsp->interrupts_enabled)
         return;
+    /* Fast path, same result: every TRY_IRQ below tests a state or a latch byte, so with
+     * all eighteen clear none can fire. Runs once per instruction, so it is worth it. */
+    {
+        UINT64 state, latch;
+        memcpy(&state, adsp->irq_state, 8);
+        memcpy(&latch, adsp->irq_latch, 8);
+        if (!(state | latch | adsp->irq_state[8] | adsp->irq_latch[8]))
+            return;
+    }
 #define TRY_IRQ(which, priority, expression) \
     do { check = (expression); if (check && generate_irq(adsp, (which), (priority))) return; } while (0)
     TRY_IRQ(ADSP2181_IRQ2,      0, (adsp->icntl & 4) ? adsp->irq_latch[ADSP2181_IRQ2] : adsp->irq_state[ADSP2181_IRQ2]);
@@ -598,10 +610,13 @@ static void check_irqs(adsp2100_state *adsp)
 static void execute(adsp2100_state *adsp)
 {
 
-	check_irqs(adsp);
+	if (!adsp->check_each)
+		check_irqs(adsp);
 
 	do
 	{
+		if (adsp->check_each)
+			check_irqs(adsp);
 		UINT32 temp;
 		UINT32 op;
 
@@ -2008,6 +2023,57 @@ int adsp2181_sport_snapshot(const adsp2181_t *a, int after,
 void adsp2181_coverage_clear(adsp2181_t *a)
 {
     if (a) memset(a->coverage, 0, sizeof(a->coverage));
+}
+/* Fast-forward a firmware wait loop of the form
+ *     start:   AX0 = DM(flag)
+ *     start+1: AR = AX0          (ALU pass: AZ set, AN/AV/AC clear for zero)
+ *     start+2: IF EQ JUMP start
+ * by n instructions without decoding them, when n single steps provably change nothing
+ * but PC, PPC and the cycle count: the flag word, AX0 and AR are zero, ASTAT already holds
+ * what the pass leaves, no interrupt can be taken (check_each mode, nothing latched or
+ * asserted), and no hook (coverage, watches, traces, DO-loop end) looks at these addresses.
+ * Returns n when it advanced, 0 when the caller must execute normally. */
+int adsp2181_skip_wait_loop(adsp2181_t *a, uint16_t start, uint16_t flag, int n)
+{
+    UINT32 off;
+    UINT64 state, latch;
+    if (!a)
+        return 0;
+    off = (a->pc & 0x3fff) - start;
+    if (off > 2 || a->pc > 0x3fff || n <= 0)
+        return 0;
+    if (start > 0x1ffd || flag < 0x2000 || flag > 0x3fff)
+        return 0;
+    if (a->data[flag] | (a->core.ax0.u & 0xffff) | (a->core.ar.u & 0xffff))
+        return 0;
+    if (a->astat != ((a->astat & a->astat_clear) | ZFLAG))
+        return 0;
+    memcpy(&state, a->irq_state, 8);
+    memcpy(&latch, a->irq_latch, 8);
+    if (a->interrupts_enabled && (state | latch | a->irq_state[8] | a->irq_latch[8]))
+        return 0;
+    if (!a->check_each || a->idle || a->idma_boot_hold || a->coverage_on ||
+        a->exec_history_enabled || a->trace_budget > 0)
+        return 0;
+    if ((a->program[start] & 0xffffff) != (0x800000u | ((UINT32)flag << 4)) ||
+        (a->program[start + 1] & 0xffffff) != 0x22780fu ||
+        (a->program[start + 2] & 0xffffff) != (0x180000u | ((UINT32)start << 4)))
+        return 0;
+    if (a->force_pm_fetch[start] | a->force_pm_fetch[start + 1] | a->force_pm_fetch[start + 2])
+        return 0;
+    if (a->watch_gate && (a->watch_exec[start] | a->watch_exec[start + 1] |
+                          a->watch_exec[start + 2] | a->watch_dm[flag]))
+        return 0;
+    if (a->loop_sp && (a->loop & 0x3fff) - start <= 2)
+        return 0;
+    a->pc = start + (off + (UINT32)n) % 3;
+    a->ppc = start + (off + (UINT32)n + 2) % 3;
+    a->cycles += (UINT64)n;
+    return n;
+}
+void adsp2181_set_check_each(adsp2181_t *a, int on)
+{
+    if (a) a->check_each = on != 0;
 }
 void adsp2181_coverage_gate(adsp2181_t *a, int on)
 {

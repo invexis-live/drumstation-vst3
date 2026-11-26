@@ -160,6 +160,10 @@ uint64_t adsp2181_coverage_count(const adsp2181_t *cpu, uint16_t pc);
  * address sums every page that was ever resident there. Only the caller knows
  * which page is loaded, so only the caller can scope the count to one. */
 void adsp2181_coverage_gate(adsp2181_t *cpu, int on);
+/* Check interrupts before every instruction, so a run of n behaves as n runs of one. */
+void adsp2181_set_check_each(adsp2181_t *cpu, int on);
+/* Fast-forward the wait loop at start (see the .c file); n when done, 0 to run normally. */
+int adsp2181_skip_wait_loop(adsp2181_t *cpu, uint16_t start, uint16_t flag, int n);
 /* Per-address DM write census. The watches say who wrote one word; this says
  * how often every word is written, which is what identifying a rate -- a
  * software symbol clock, say -- needs when the candidate set is a whole page. */
