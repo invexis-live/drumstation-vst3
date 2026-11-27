@@ -63,7 +63,7 @@ if(DRUMSTATION_PLUGIN)
         list(APPEND DRUMSTATION_FORMATS AU)
     endif()
     juce_add_plugin(DrumStationPlugin PRODUCT_NAME "DrumStation" COMPANY_NAME "DrumStation"
-        VERSION 1.0.0 BUNDLE_ID "org.drumstation.emulator"
+        VERSION 1.0.1 BUNDLE_ID "org.drumstation.emulator"
         PLUGIN_MANUFACTURER_CODE DrSt PLUGIN_CODE DrS1
         FORMATS ${DRUMSTATION_FORMATS} IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
         VST3_CATEGORIES Instrument Synth COPY_PLUGIN_AFTER_BUILD FALSE)

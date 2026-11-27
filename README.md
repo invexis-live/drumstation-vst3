@@ -63,6 +63,14 @@ xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/DrumStation.vst3
 codesign --force --deep -s - ~/Library/Audio/Plug-Ins/VST3/DrumStation.vst3
 ```
 
+**macOS, Audio Unit (Logic, GarageBand, Ableton with Audio Units on):** copy `DrumStation.component` to `~/Library/Audio/Plug-Ins/Components`, then run once in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/DrumStation.component
+codesign --force --deep -s - ~/Library/Audio/Plug-Ins/Components/DrumStation.component
+killall -9 AudioComponentRegistrar
+```
+
 **Windows:** copy `DrumStation.vst3` to `C:\Program Files\Common Files\VST3`.
 
 Then rescan plug-ins in your DAW and put DrumStation on a MIDI track. The status line shows "Ready" once the firmware has booted (about 1.5 seconds).
