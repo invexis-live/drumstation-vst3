@@ -45,7 +45,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           for binary in build/DrumStationPlugin_artefacts/Release/VST3/DrumStation.vst3/Contents/MacOS/DrumStation \
-                        build/DrumStationPlugin_artefacts/Release/Standalone/DrumStation.app/Contents/MacOS/DrumStation; do
+                        build/DrumStationPlugin_artefacts/Release/Standalone/DrumStation.app/Contents/MacOS/DrumStation \
+                        build/DrumStationPlugin_artefacts/Release/AU/DrumStation.component/Contents/MacOS/DrumStation; do
             echo "::notice title=Architectures::$(basename $(dirname $(dirname $(dirname $binary)))): $(lipo -archs $binary), minimum macOS $(otool -l $binary | awk '/minos|version/ && !seen++ {print $2}')"
           done
       # pluginval (Tracktion) loads the built plugin like a host and stresses it: open and
@@ -68,6 +69,16 @@ jobs:
           curl -sSLf -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
           unzip -q pluginval.zip
           .github/scripts/pluginval.sh pluginval.app/Contents/MacOS/pluginval
+      # auval is Apple's own Audio Unit check, the same one Logic runs before it loads a plugin.
+      - name: auval (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/DrumStationPlugin_artefacts/Release/AU/DrumStation.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          auval -a | grep -i DrumStation
+          auval -strict -v aumu DrS1 DrSt
       - name: pluginval (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -82,4 +93,5 @@ jobs:
           path: |
             build/DrumStationPlugin_artefacts/Release/VST3/**
             build/DrumStationPlugin_artefacts/Release/Standalone/**
+            build/DrumStationPlugin_artefacts/Release/AU/**
           if-no-files-found: error

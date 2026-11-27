@@ -57,10 +57,15 @@ if(DRUMSTATION_PLUGIN)
         message(FATAL_ERROR "JUCE source checkout required at JUCE_DIR")
     endif()
     add_subdirectory("${JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE" EXCLUDE_FROM_ALL)
+    # Audio Unit for Logic and other AU hosts, macOS only.
+    set(DRUMSTATION_FORMATS VST3 Standalone)
+    if(APPLE)
+        list(APPEND DRUMSTATION_FORMATS AU)
+    endif()
     juce_add_plugin(DrumStationPlugin PRODUCT_NAME "DrumStation" COMPANY_NAME "DrumStation"
         VERSION 1.0.0 BUNDLE_ID "org.drumstation.emulator"
         PLUGIN_MANUFACTURER_CODE DrSt PLUGIN_CODE DrS1
-        FORMATS VST3 Standalone IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
+        FORMATS ${DRUMSTATION_FORMATS} IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
         VST3_CATEGORIES Instrument Synth COPY_PLUGIN_AFTER_BUILD FALSE)
     target_sources(DrumStationPlugin PRIVATE plugin/PluginProcessor.cpp)
     # Panel artwork for the plugin editor (made by tools/slice_assets.py from tools/assets).
