@@ -36,7 +36,13 @@ A recording of the factory demo from a real DrumStation (firmware v1.3) against 
 
 ## ROMs
 
-**The firmware is not included and will not be provided.** You need the two ROM images `v1.2.u15` and `v1.2.u28`, read from your own DrumStation. Put them here:
+**The firmware belongs to Novation and is not included.** You need your own legally obtained `v1.2.u15` and `v1.2.u28`, and as far as I know there is no official download.
+
+A SysEx dump from the DrumStation only contains kits, not the firmware. The ROMs sit on chips inside the unit and have to be read with an EPROM programmer, which a synth tech or repair shop can do.
+
+Please don't ask me for the files, I can't share them.
+
+Put the two files here:
 
 | System | Folder |
 |---|---|
