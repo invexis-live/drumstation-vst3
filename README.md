@@ -1,3 +1,5 @@
+> **This project has moved to [invexis-live/drumstation-emulator-plugin](https://github.com/invexis-live/drumstation-emulator-plugin).** New releases, including the Audio Unit, are published there. This repository is archived.
+
 # DrumStation VST3
 
 A VST3 plugin build of [Aileen Morgan's DrumStation emulator](https://github.com/amorgan101010/drumstation-emulator), made for and used live by Invexis ([Instagram](https://www.instagram.com/invexis_live/), [SoundCloud](https://soundcloud.com/invexis_official)).
